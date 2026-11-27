@@ -132,6 +132,14 @@ select{font:inherit;width:100%;padding:10px;border:1px solid #b8ccc7;border-radi
 .group-list button{text-align:left}
 .group-status{min-height:1.7em;margin:5px 0}
 .church-view{display:block;width:100%;height:clamp(240px,42vh,390px);border-radius:16px;touch-action:none;background:#e9ddc9}
+#church-interior{position:fixed;inset:0;z-index:5;background:#d9c5a8}
+#church-interior canvas{display:block;width:100%;height:100%;touch-action:none}
+.church-toolbar{position:absolute;left:max(16px,env(safe-area-inset-left));right:max(16px,env(safe-area-inset-right));top:calc(16px + env(safe-area-inset-top));display:flex;justify-content:space-between;align-items:center;gap:12px;pointer-events:none}
+.church-toolbar h2{font-size:18px;margin:0;color:#43382d;text-shadow:0 1px 8px #fff6de}
+.church-toolbar button{pointer-events:auto;background:#fff8e8ed;box-shadow:0 3px 14px #44342225}
+.church-instructions{position:absolute;bottom:calc(12px + env(safe-area-inset-bottom));left:16px;right:16px;margin:0;text-align:center;font-size:12px;color:#493d30;text-shadow:0 1px 6px #fff6df;pointer-events:none}
+.church-status{position:absolute;top:calc(72px + env(safe-area-inset-top));left:50%;transform:translateX(-50%);max-width:calc(100% - 32px);background:#fff8e8ed;border-radius:12px;padding:9px 14px;color:#574733;font-size:13px;pointer-events:none}
+body.in-church>.brand,body.in-church>.card,body.in-church>.view,body.in-church>.nav,body.in-church>.focus,body.in-church>.hint,body.in-church>.mobile-controls,body.in-church>#music-toggle,body.in-church>#notice,body.in-church>#pier-prayer-notice{display:none}
 .nav button[hidden]{display:none}
 .brand h1{max-width:min(63vw,420px);text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
 </style>
@@ -1762,7 +1770,7 @@ const GraceIsland = (() => {
   const empty = () => ({version:1,total:0,entries:[],gratitude:[],anger:[],progress:{
     days:[],gratitudeDays:[],outfits:[],unlockedOutfits:[],variantOutfits:[],legacyOutfitCredits:0,penguinBirths:[]
   }});
-  let state = empty(), stage, noticeTimer, route, routeNoteId, groupIsland,churchPreview;
+  let state = empty(), stage, noticeTimer, route, routeNoteId, groupIsland,churchPreview,churchInterior;
 
   function validDate(date) {
     if (typeof date !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(date) || date.startsWith('0000')) return false;
@@ -2754,6 +2762,7 @@ const GraceIsland = (() => {
       return;
     }
     if(!current())return;
+    if(avatar){enterChurch(avatar,owner);return}
     const preview=el('canvas',undefined,'church-view');
     preview.setAttribute('aria-label','教會內部與你的企鵝角色，可拖曳旋轉和縮放');
     message.textContent=avatar?'這是你綁定的教會角色。拖曳旋轉，滾輪或雙指縮放。':
@@ -2799,6 +2808,41 @@ const GraceIsland = (() => {
         if(current())showError(error,Error('綁定尚未完成，請確認連線後重試。'));
       }finally{save.disabled=false;variant.disabled=false;outfit.disabled=false}
     };
+  }
+  function leaveChurch(){
+    if(!churchInterior)return;
+    churchInterior.view?.dispose();
+    churchInterior.node.remove();
+    churchInterior=undefined;
+    document.body.classList.remove('in-church');
+    $('stage').focus();
+  }
+  function enterChurch(avatar,owner){
+    leaveChurch();
+    panel.close();
+    const room=el('section'),canvas=el('canvas'),toolbar=el('header',undefined,'church-toolbar');
+    room.id='church-interior';room.setAttribute('aria-label','教會內部');
+    canvas.tabIndex=0;canvas.setAttribute('aria-label','點地板移動企鵝，拖曳環視，Escape 回到島上');
+    toolbar.append(el('h2','恩典教會'),button('回到島上','soft',leaveChurch));
+    const status=el('p','','church-status');status.hidden=true;status.setAttribute('role','status');
+    room.append(canvas,toolbar,status,el('p','點地板走動 · 拖曳環視 · 滾輪或雙指縮放','church-instructions'));
+    document.body.append(room);document.body.classList.add('in-church');
+    let messageTimer;
+    const message=text=>{
+      if(!room.isConnected)return;
+      clearTimeout(messageTimer);status.textContent=text;status.hidden=false;
+      messageTimer=setTimeout(()=>{status.hidden=true},4200);
+    };
+    try{
+      const view=stage.church(canvas,avatar,{interior:true,owner,onMessage:message});
+      const escape=event=>{if(event.key==='Escape')leaveChurch()};
+      room.addEventListener('keydown',escape);
+      churchInterior={node:room,owner,view:{dispose(){clearTimeout(messageTimer);view.dispose()}}};
+      canvas.focus();
+    }catch{
+      room.remove();document.body.classList.remove('in-church');
+      notify('教會場景載入失敗，請重新進入。');
+    }
   }
   function cloudAccount(){
     const wrap=el('div'),info=el('p',undefined,'sub'),actions=el('div',undefined,'actions');
@@ -3083,6 +3127,7 @@ const GraceIsland = (() => {
   const privateJournal=createPrivateJournal({
     empty,decode,readGuest,
     onAccount(data){
+      leaveChurch();
       Archipelago.disconnect();
       state=data;
       if(groupIsland)setGroupMode(undefined);
@@ -7054,6 +7099,10 @@ let renderedCameraHeight=camera.position.y;
 function tick(){
   const elapsed=Math.min(clock.getDelta(),.05),dt=elapsed*(reduce?.35:1),t=worldTime+=dt,k=Math.min(1,elapsed*2);
   updateCrownDay();
+  if(document.body?.classList.contains('in-church')){
+    requestAnimationFrame(tick);
+    return;
+  }
   uwV+=(smooth(-.5,.08,-renderedCameraHeight)-uwV)*Math.min(1,elapsed*9);
   skyCur.lerp(tmpC.set(target.sky),k);scene.background.copy(skyCur);scene.fog.color.copy(skyCur);skyMat.uniforms.bot.value.copy(skyCur);skyMat.uniforms.top.value.lerp(tmpC.set(target.top),k);
   sun.color.lerp(tmpC.set(target.sun),k);sun.intensity+=(target.si-sun.intensity)*k;
@@ -7175,75 +7224,299 @@ function tick(){
   if(c.y!==renderedCameraHeight)camera.lookAt(controls.target);
   requestAnimationFrame(tick);
 }
-function createChurchView(canvas,avatar){
+let churchPastorIndex=0;
+function createChurchView(canvas,avatar,options={}){
+  const full=options.interior===true;
   const viewRenderer=new THREE.WebGLRenderer({canvas,antialias:true});
   viewRenderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
   viewRenderer.outputEncoding=THREE.sRGBEncoding;
+  viewRenderer.shadowMap.enabled=true;
+  viewRenderer.shadowMap.type=THREE.PCFSoftShadowMap;
   const room=new THREE.Scene();
-  room.background=new THREE.Color('#eee4d4');
-  const viewCamera=new THREE.PerspectiveCamera(42,1,.1,50);
-  viewCamera.position.set(6,5,9);
+  room.background=new THREE.Color('#eddfc7');
+  const viewCamera=new THREE.PerspectiveCamera(full?58:40,1,.08,45);
   const orbit=new THREE.OrbitControls(viewCamera,canvas);
-  orbit.target.set(0,1,-.5);orbit.enablePan=false;orbit.minDistance=4;orbit.maxDistance=17;
-  orbit.maxPolarAngle=Math.PI*.47;
-  room.add(new THREE.HemisphereLight('#fff6dc','#8e9ca0',1.2));
-  const light=new THREE.DirectionalLight('#ffe0af',1);
-  light.position.set(-3,7,4);room.add(light);
-  const geometry=new Set(),materials=new Set();
-  function box(w,h,d,color,x,y,z){
-    const shape=new THREE.BoxGeometry(w,h,d),material=M(color);
-    geometry.add(shape);materials.add(material);
-    const item=new THREE.Mesh(shape,material);item.position.set(x,y,z);room.add(item);return item;
+  orbit.enablePan=false;orbit.enableDamping=true;orbit.dampingFactor=.12;
+  orbit.minPolarAngle=.66;orbit.maxPolarAngle=1.44;
+  orbit.minAzimuthAngle=full?-Infinity:-.82;orbit.maxAzimuthAngle=full?Infinity:.82;
+  orbit.minDistance=full?.7:3.2;orbit.maxDistance=full?6.4:9;
+  orbit.target.set(0,1.1,full?3:0);
+  viewCamera.position.copy(orbit.target).add(new THREE.Vector3(full?-1.4:3,full?1.7:2.2,full?5.4:7));
+  viewRenderer.toneMapping=THREE.ACESFilmicToneMapping;
+  viewRenderer.toneMappingExposure=1.08;
+  room.add(new THREE.HemisphereLight('#fff5df','#af9575',.78));
+  const sun=new THREE.DirectionalLight('#ffe3a5',.82);
+  sun.position.set(4.4,5,2);sun.target.position.set(-2,0,-4);
+  sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);
+  sun.shadow.camera.left=-10;sun.shadow.camera.right=10;
+  sun.shadow.camera.top=12;sun.shadow.camera.bottom=-12;
+  sun.shadow.normalBias=.05;room.add(sun,sun.target);
+  const geometry=new Set(),materials=new Map(),pickables=[],solids=[];
+  const bodies=[];
+  function material(color,glow=false){
+    const key=color+glow;
+    if(!materials.has(key))materials.set(key,new THREE.MeshStandardMaterial({
+      color:LIN(color),roughness:.85,flatShading:true,side:THREE.DoubleSide,
+      ...(glow?{emissive:LIN(color),emissiveIntensity:.65}:{})
+    }));
+    return materials.get(key);
   }
-  box(9,.18,10,'#c6a67c',0,-.1,0);
-  box(9,4,.18,'#f7e8cc',0,1.95,-5);
-  box(.18,4,10,'#e6d4b8',-4.5,1.95,0);
-  box(8,.22,2,'#b58d64',0,.1,-3.8);
-  box(.13,1.8,.14,'#b58345',0,2.3,-4.8);
-  box(1,.13,.14,'#b58345',0,2.65,-4.8);
-  box(.9,.95,.6,'#997451',0,.7,-3.4);
-  box(1.1,.13,.8,'#c59a69',0,1.22,-3.4);
-  const book=box(.58,.055,.44,'#fff8e5',0,1.31,-3.32);book.rotation.x=.12;
-  for(const x of [-2.5,2.5])for(const z of [-1.5,.6,2.7]){
-    box(2.45,.13,.68,'#a98058',x,.55,z);
-    box(2.45,.65,.12,'#b48c64',x,.85,z+.29);
-    for(const side of [-.9,.9])box(.13,.55,.58,'#917252',x+side,.25,z);
+  function box(w,h,d,color,x,y,z,glow=false){
+    const shape=new THREE.BoxGeometry(w,h,d);geometry.add(shape);
+    const item=new THREE.Mesh(shape,material(color,glow));
+    item.position.set(x,y,z);item.castShadow=!glow;item.receiveShadow=true;room.add(item);
+    return item;
   }
-  for(const z of [-3,-.2,2.7]){
-    box(.05,1.5,.92,'#9ecfd5',-4.38,2.35,z);
-    box(.08,.07,1,'#a98b63',-4.33,2.35,z);
-    box(.08,1.6,.06,'#a98b63',-4.33,2.35,z);
+  const floor=box(12,.2,18,'#d4b68d',0,-.1,0);
+  floor.userData.walkable=true;pickables.push(floor);
+  for(let i=0;i<24;i++){
+    box(.47,.018,17.9,i%3===0?'#d9bd98':i%3===1?'#ccb08a':'#d1b58f',-5.75+i*.5,.012,0).castShadow=false;
   }
-  let model,frame,closed=false;
-  function releaseModel(){
-    if(!model)return;
-    room.remove(model.g);
+  const wallColor='#e5d6bd';
+  box(.3,6.2,18.3,wallColor,-6.12,3,0);
+  box(.3,6.2,18.3,'#eee2ca',6.12,3,0);
+  box(12.5,6.2,.3,wallColor,0,3,-9.1);
+  box(12.5,6.2,.3,'#dfceb1',0,3,9.1);
+  box(12.5,.2,18.5,'#ba9873',0,6.1,0);
+  for(const x of [-4,-1.5,1.5,4])box(.13,.13,18,'#a88461',x,5.98,0);
+  for(const z of [-8.92,8.92])box(12,.18,.08,'#c0a17a',0,.11,z);
+  for(const x of [-5.94,5.94])box(.08,.18,18,'#c0a17a',x,.11,0);
+  box(2.15,5.9,.09,'#a46546',0,3,-8.88);
+  box(.21,2.6,.11,'#fff4be',0,3.8,-8.78,true);
+  box(1.52,.21,.11,'#fff4be',0,4.3,-8.78,true);
+  const altarLight=new THREE.PointLight('#ffe7ad',.55,9);
+  altarLight.position.set(0,3.7,-7.4);room.add(altarLight);
+  for(let row=0;row<3;row++)for(let column=0;column<9;column++){
+    if((row+column)%4===0)continue;
+    const z=-7.5+column*1.85,y=1.8+row*1.3,size=(row+column)%3===0?.58:.72;
+    box(.12,size+.14,size+.14,'#c7b28e',5.92,y,z);
+    box(.035,size,size,'#fff2c7',5.84,y,z,true);
+    if(row===0){
+      const lightPatch=box(1.25,.006,.5,'#f6dd9c',3.1,.027,z-.8);
+      lightPatch.material=material('#f6dd9c');lightPatch.rotation.y=-.42;lightPatch.castShadow=false;
+    }
+  }
+  box(10.8,.22,3.6,'#c9b590',0,.1,-7.05);
+  box(9.8,.13,.55,'#d1bf9e',0,.065,-5.04);
+  box(2.7,.95,.94,'#decbb0',0,.69,-7.25);
+  box(3.04,.16,1.1,'#eee0c4',0,1.24,-7.25);
+  box(.1,.48,.1,'#7d6045',0,1.6,-7.25);
+  box(.34,.075,.1,'#7d6045',0,1.7,-7.25);
+  box(.1,.32,.1,'#fff4cf',.98,1.46,-7.25);
+  box(.1,.32,.1,'#fff4cf',1.2,1.46,-7.25);
+  box(.78,.95,.62,'#a8835e',-2.5,.69,-6.05);
+  const lectern=box(1.04,.12,.8,'#b9966c',-2.5,1.23,-6.05);
+  lectern.rotation.x=.12;
+  box(.54,.04,.4,'#fff6df',-2.5,1.32,-6.01).rotation.x=.12;
+  box(.07,.04,.41,'#b99c71',-2.5,1.35,-6.01).rotation.x=.12;
+  box(.36,.42,.36,'#aa8562',-1.05,1.52,-7.4);
+  for(let i=0;i<5;i++){
+    const leaf=box(.12,.58,.1,i%2?'#83906b':'#697e60',-1.05+(i-2)*.09,1.95,-7.4);
+    leaf.rotation.z=(i-2)*.25;
+  }
+  for(const x of [-3.05,3.05])for(const z of [-2.7,-.1,2.5,5.1]){
+    const bench=box(3,.14,.82,'#926640',x,.56,z);
+    const back=box(3,.68,.13,'#a7794d',x,.92,z+.39);
+    box(3,.12,.12,'#ba8d5b',x,1.28,z+.39);
+    for(const side of [-1.2,1.2])box(.16,.55,.74,'#7c5739',x+side,.26,z);
+    solids.push({x,z:z+.08,rx:1.73,rz:.86});
+    pickables.push(bench,back);
+  }
+  // All path nodes and camera positions remain within the closed room.
+  const minX=-5.35,maxX=5.35,minZ=-4.45,maxZ=8.2,cell=.42;
+  const width=Math.floor((maxX-minX)/cell)+1,height=Math.floor((maxZ-minZ)/cell)+1;
+  const clear=(x,z)=>x>=minX&&x<=maxX&&z>=minZ&&z<=maxZ&&
+    solids.every(item=>Math.abs(x-item.x)>item.rx||Math.abs(z-item.z)>item.rz);
+  const nodePosition=index=>({x:minX+(index%width)*cell,z:minZ+Math.floor(index/width)*cell});
+  const nearestNode=(x,z)=>{
+    let chosen=-1,minimum=Infinity;
+    for(let i=0;i<width*height;i++){
+      const point=nodePosition(i);
+      if(!clear(point.x,point.z))continue;
+      const distance=(point.x-x)**2+(point.z-z)**2;
+      if(distance<minimum){minimum=distance;chosen=i}
+    }
+    return chosen;
+  };
+  const segmentClear=(a,b)=>{
+    const steps=Math.ceil(Math.hypot(b.x-a.x,b.z-a.z)/.12);
+    for(let i=0;i<=steps;i++){
+      const u=i/Math.max(1,steps);
+      if(!clear(THREE.MathUtils.lerp(a.x,b.x,u),THREE.MathUtils.lerp(a.z,b.z,u)))return false;
+    }
+    return true;
+  };
+  function pathBetween(position,target){
+    if(!clear(target.x,target.z))return [];
+    const start=nearestNode(position.x,position.z),end=nearestNode(target.x,target.z);
+    const previous=new Int32Array(width*height);previous.fill(-1);
+    previous[start]=start;
+    const queue=[start];
+    for(let at=0;at<queue.length&&previous[end]<0;at++){
+      const index=queue[at],x=index%width,z=Math.floor(index/width);
+      for(const [dx,dz] of [[0,-1],[-1,0],[1,0],[0,1]]){
+        const nx=x+dx,nz=z+dz,next=nz*width+nx;
+        if(nx<0||nx>=width||nz<0||nz>=height||previous[next]>=0)continue;
+        const point=nodePosition(next);
+        if(!clear(point.x,point.z))continue;
+        previous[next]=index;queue.push(next);
+      }
+    }
+    if(previous[end]<0)return [];
+    const reversed=[];
+    for(let index=end;index!==start;index=previous[index])reversed.push(nodePosition(index));
+    const route=[...reversed.reverse(),{x:target.x,z:target.z}],result=[];
+    let origin=position,index=0;
+    while(index<route.length){
+      let far=index;
+      while(far+1<route.length&&segmentClear(origin,route[far+1]))far++;
+      result.push(route[far]);origin=route[far];index=far+1;
+    }
+    return result;
+  }
+  function addActor(choice,x,z){
+    const model=buildPenguin(choice.variant);dressPenguin(model,choice.outfit);
+    model.g.position.set(x,.034,z);model.g.rotation.y=Math.PI;room.add(model.g);
+    const actor={model,path:[],moving:false,next:0};
+    bodies.push(actor);return actor;
+  }
+  function releaseActor(actor){
+    room.remove(actor.model.g);
     const shapes=new Set(),mats=new Set();
-    model.g.traverse(item=>{
+    actor.model.g.traverse(item=>{
       if(item.geometry&&!sharedGeometry.has(item.geometry))shapes.add(item.geometry);
       if(item.material&&!sharedMaterial.has(item.material))mats.add(item.material);
     });
-    shapes.forEach(shape=>shape.dispose());mats.forEach(material=>material.dispose());
+    shapes.forEach(shape=>shape.dispose());mats.forEach(mat=>mat.dispose());
   }
+  let player=addActor(avatar,0,3.6);
+  const pastorVariants=Object.keys(SPECIES);
+  const pastor=addActor({variant:pastorVariants[churchPastorIndex++%pastorVariants.length],outfit:'pastor'},-2.5,-7);
+  pastor.model.g.position.y=.22;pastor.model.g.rotation.y=0;
+  const welcome=addActor({variant:'adelie',outfit:'gardener'},-.8,.9);
+  const markerShape=new THREE.RingGeometry(.17,.23,24);geometry.add(markerShape);
+  const marker=new THREE.Mesh(markerShape,material('#b9904e'));
+  marker.rotation.x=-Math.PI/2;marker.position.y=.038;marker.visible=false;room.add(marker);
+  let frame,closed=false,last=0,time=0,welcomePhase='approach',greetTime=0;
   function setAvatar(choice){
-    releaseModel();
-    model=buildPenguin(choice.variant);
-    dressPenguin(model,choice.outfit);
-    model.g.position.set(0,.01,1.2);model.g.rotation.y=.3;
-    room.add(model.g);
+    const position=player.model.g.position.clone();
+    releaseActor(player);bodies.splice(bodies.indexOf(player),1);
+    player=addActor(choice,position.x,position.z);
   }
+  function setTarget(actor,target){
+    actor.path=pathBetween(actor.model.g.position,target);
+    return actor.path.length>0;
+  }
+  function animateActor(actor,dt){
+    const {model}=actor,pos=model.g.position;
+    actor.moving=false;
+    const destination=actor.path[0];
+    if(destination){
+      const dx=destination.x-pos.x,dz=destination.z-pos.z,distance=Math.hypot(dx,dz);
+      if(distance<.055)actor.path.shift();
+      else{
+        const step=Math.min(distance,dt*(actor===player?1.55:1.15))/distance;
+        const x=pos.x+dx*step,z=pos.z+dz*step;
+        const other=actor===player?welcome:player;
+        if(Math.hypot(x-other.model.g.position.x,z-other.model.g.position.z)>.82){
+          pos.x=x;pos.z=z;actor.moving=true;
+          actor.wait=0;
+          model.g.rotation.y=angLerp(model.g.rotation.y,Math.atan2(dx,dz),Math.min(1,dt*7));
+        }else if(actor===player){
+          actor.wait=(actor.wait||0)+dt;
+          if(actor.wait>.4){
+            setTarget(welcome,{x:pos.x<=0?1.05:-1.05,z:pos.z-.95});
+            welcomePhase='roam';welcome.next=time+5;actor.wait=0;
+          }
+        }else actor.path=[];
+      }
+    }
+    const stride=actor.moving?Math.sin(time*8):0;
+    model.inner.position.set(0,actor.moving?Math.abs(stride)*.025:0,0);
+    model.inner.rotation.set(actor.moving?.055:0,0,stride*.04);
+    model.inner.scale.y=1+Math.sin(time*1.7)*.012;
+    model.feet.forEach((foot,i)=>{foot.position.z=.22+(i?-1:1)*stride*.09});
+    model.flips.forEach((flipper,i)=>flipper.rotation.set(actor.moving?-.1:0,0,(i?1:-1)*(.14+Math.abs(stride)*.13)));
+    const blink=time%4.3>4.15?.15:1;
+    model.eyes.forEach(eye=>{eye.scale.y=1.9*blink});
+  }
+  const raycaster=new THREE.Raycaster(),pointer=new THREE.Vector2(),touches=new Set();
+  let press;
+  const down=event=>{
+    touches.add(event.pointerId);
+    if(touches.size>1){press=null;return}
+    press=event.button===0?[event.clientX,event.clientY]:null;
+  };
+  const move=event=>{if(press&&Math.hypot(event.clientX-press[0],event.clientY-press[1])>7)press=null};
+  const cancel=event=>{press=null;touches.delete(event.pointerId)};
+  const up=event=>{
+    const start=press;press=null;touches.delete(event.pointerId);
+    if(!full||!start||touches.size||Math.hypot(event.clientX-start[0],event.clientY-start[1])>7)return;
+    const bounds=canvas.getBoundingClientRect();
+    pointer.set((event.clientX-bounds.left)/bounds.width*2-1,1-(event.clientY-bounds.top)/bounds.height*2);
+    raycaster.setFromCamera(pointer,viewCamera);
+    const hit=raycaster.intersectObjects(pickables,false)[0];
+    if(!hit||!hit.object.userData.walkable||!clear(hit.point.x,hit.point.z)){
+      options.onMessage?.('請點走道上的空地。');return;
+    }
+    if(setTarget(player,hit.point)){marker.position.set(hit.point.x,.038,hit.point.z);marker.visible=true}
+  };
+  canvas.addEventListener('pointerdown',down);
+  canvas.addEventListener('pointermove',move);
+  canvas.addEventListener('pointerup',up);
+  canvas.addEventListener('pointercancel',cancel);
   function resize(){
-    const w=canvas.clientWidth,h=canvas.clientHeight;
-    if(!w||!h)return;
+    const w=canvas.clientWidth,h=canvas.clientHeight;if(!w||!h)return;
     viewRenderer.setSize(w,h,false);viewCamera.aspect=w/h;viewCamera.updateProjectionMatrix();
   }
-  setAvatar(avatar);
   const observer=new ResizeObserver(resize);observer.observe(canvas);resize();orbit.update();
   function render(now){
     if(closed)return;
+    const dt=Math.min(last?(now-last)/1000:0,.05);last=now;
     if(!document.hidden){
-      model.inner.scale.y=1+Math.sin(now*.0018)*.012;
-      orbit.update();viewRenderer.render(room,viewCamera);
+      time+=dt;
+      if(full){
+        if(welcomePhase==='approach'){
+          if(Math.hypot(player.model.g.position.x-welcome.model.g.position.x,player.model.g.position.z-welcome.model.g.position.z)<1.6){
+            welcome.path=[];welcomePhase='greet';greetTime=time;
+            options.onMessage?.('歡迎來到恩典教會，很高興見到你！');
+          }else if(time>=welcome.next){
+            const pos=player.model.g.position;
+            const side=pos.x>0?-1:1;
+            setTarget(welcome,{x:pos.x+side*1.02,z:pos.z-.5});welcome.next=time+.85;
+            if(time>15){welcomePhase='greet';greetTime=time;options.onMessage?.('歡迎來到恩典教會！')}
+          }
+        }else if(welcomePhase==='greet'&&time-greetTime>3.5){
+          welcomePhase='roam';welcome.next=time+3;
+        }else if(welcomePhase==='roam'&&time>welcome.next&&!welcome.path.length){
+          const spots=[{x:-.95,z:-3.9},{x:.95,z:1.25},{x:-.95,z:7.3},{x:5.2,z:7.5}];
+          setTarget(welcome,spots[Math.floor(Math.random()*spots.length)]);welcome.next=time+8+Math.random()*6;
+        }
+        animateActor(player,dt);animateActor(welcome,dt);
+        if(welcomePhase==='greet'){
+          const pos=player.model.g.position,other=welcome.model.g;
+          other.rotation.y=angLerp(other.rotation.y,Math.atan2(pos.x-other.position.x,pos.z-other.position.z),Math.min(1,dt*5));
+          welcome.model.flips[0].rotation.z=-1.4-Math.sin(time*8)*.25;
+        }
+        if(!player.path.length)marker.visible=false;
+        const follow=new THREE.Vector3(player.model.g.position.x,1.05,player.model.g.position.z-.6);
+        const shift=follow.sub(orbit.target).multiplyScalar(1-Math.exp(-dt*5));
+        orbit.target.add(shift);viewCamera.position.add(shift);
+      }
+      pastor.model.inner.rotation.y=Math.sin(time*.45)*.15;
+      pastor.model.flips[1].rotation.z=.55+Math.sin(time*1.7)*.18;
+      pastor.model.inner.rotation.x=Math.sin(time*.6)*.04;
+      orbit.update();
+      // Shorten the orbit along its current direction near walls; preserve full rotation.
+      const offset=viewCamera.position.clone().sub(orbit.target);
+      let fraction=1;
+      for(const [axis,low,high] of [['x',-5.55,5.55],['y',.55,5.55],['z',-8.5,8.5]]){
+        if(offset[axis]>0)fraction=Math.min(fraction,(high-orbit.target[axis])/offset[axis]);
+        else if(offset[axis]<0)fraction=Math.min(fraction,(low-orbit.target[axis])/offset[axis]);
+      }
+      viewCamera.position.copy(orbit.target).addScaledVector(offset,Math.max(.04,fraction));
+      viewCamera.lookAt(orbit.target);
+      viewRenderer.render(room,viewCamera);
     }
     frame=requestAnimationFrame(render);
   }
@@ -7251,8 +7524,10 @@ function createChurchView(canvas,avatar){
   return {
     setAvatar,
     dispose(){
-      closed=true;cancelAnimationFrame(frame);observer.disconnect();orbit.dispose();releaseModel();
-      geometry.forEach(shape=>shape.dispose());materials.forEach(material=>material.dispose());
+      closed=true;cancelAnimationFrame(frame);observer.disconnect();orbit.dispose();
+      canvas.removeEventListener('pointerdown',down);canvas.removeEventListener('pointermove',move);
+      canvas.removeEventListener('pointerup',up);canvas.removeEventListener('pointercancel',cancel);
+      bodies.forEach(releaseActor);geometry.forEach(shape=>shape.dispose());materials.forEach(mat=>mat.dispose());
       viewRenderer.dispose();viewRenderer.forceContextLoss();
     }
   };
