@@ -131,6 +131,7 @@ select{font:inherit;width:100%;padding:10px;border:1px solid #b8ccc7;border-radi
 .group-list{display:grid;gap:7px;margin-bottom:16px}
 .group-list button{text-align:left}
 .group-status{min-height:1.7em;margin:5px 0}
+.church-view{display:block;width:100%;height:clamp(240px,42vh,390px);border-radius:16px;touch-action:none;background:#e9ddc9}
 .nav button[hidden]{display:none}
 .brand h1{max-width:min(63vw,420px);text-overflow:ellipsis;overflow:hidden;white-space:nowrap}
 </style>
@@ -1337,6 +1338,7 @@ const Archipelago = (() => {
   function publicSnapshot(state){
     const counts=new Map();
     for(const entry of state.entries){
+      if(entry.noAnimal)continue;
       const key=entry.species+'/'+entry.variant+'/'+(entry.outfit||'');
       counts.set(key,(counts.get(key)||0)+1);
     }
@@ -1480,6 +1482,7 @@ function createPrivateJournal({empty,decode,readGuest,onAccount,onData,onStatus}
       days:[...new Set([...a.days,...b.days])].sort(),
       gratitudeDays:[...new Set([...a.gratitudeDays,...b.gratitudeDays])].sort(),
       legacyOutfitCredits:Math.max(a.legacyOutfitCredits,b.legacyOutfitCredits),
+      penguinBirths:[...new Map([...a.penguinBirths,...b.penguinBirths].map(item=>[item.noteId,item])).values()],
       outfits:outfits.outfits,unlockedOutfits:outfits.unlockedOutfits,variantOutfits:outfits.variantOutfits
     };
     return {data:decode(data),times:Object.fromEntries(times)};
@@ -1593,10 +1596,13 @@ function createPrivateJournal({empty,decode,readGuest,onAccount,onData,onStatus}
         }
       }else if(await writeSave(id,local)){
         if(user?.id!==id)return;
+        const accepted=await fetchSave(id);
+        if(user?.id!==id)return;
         const latest=cache(id);
         if(latest?.revision===local.revision){
           const changed=!same(latest.data,local.data)||!sameTimes(latest.times,local.times);
-          save(id,{revision:local.revision+1,data:latest.data,times:latest.times,dirty:changed,
+          if(!changed&&accepted)save(id,accepted,true);
+          else save(id,{revision:local.revision+1,data:latest.data,times:latest.times,dirty:changed,
             base:changed&&latest.base?{data:local.data,times:local.times}:undefined});
           if(changed)retry=true;
         }
@@ -1754,14 +1760,18 @@ const GraceIsland = (() => {
     fitDialog();
   }
   const empty = () => ({version:1,total:0,entries:[],gratitude:[],anger:[],progress:{
-    days:[],gratitudeDays:[],outfits:[],unlockedOutfits:[],variantOutfits:[],legacyOutfitCredits:0
+    days:[],gratitudeDays:[],outfits:[],unlockedOutfits:[],variantOutfits:[],legacyOutfitCredits:0,penguinBirths:[]
   }});
-  let state = empty(), stage, noticeTimer, route, routeNoteId, groupIsland;
+  let state = empty(), stage, noticeTimer, route, routeNoteId, groupIsland,churchPreview;
 
   function validDate(date) {
     if (typeof date !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(date) || date.startsWith('0000')) return false;
     const parsed = new Date(date + 'T00:00:00Z');
     return Number.isFinite(+parsed) && parsed.toISOString().slice(0,10) === date;
+  }
+  function localDate(time) {
+    const date = new Date(time);
+    return [date.getFullYear(),date.getMonth()+1,date.getDate()].map((n,i) => String(n).padStart(i ? 2 : 4,'0')).join('-');
   }
   function decode(value) {
     const ids = new Set();
@@ -1776,7 +1786,9 @@ const GraceIsland = (() => {
           (entry.species === 'penguin' ? !Object.hasOwn(variants,entry.variant) : entry.variant !== '')) throw Error('備份內有不完整的日記、重複的編號或無效的動物資料。');
       ids.add(entry.id);
       const {id,date,title,scripture,body,species,variant} = entry;
-      return {id,date,title,scripture,body,species,variant,outfit,...creationTime(entry),...noteLink(entry)};
+      if(entry.noAnimal!==undefined&&typeof entry.noAnimal!=='boolean')throw Error('日記的生物狀態格式不正確。');
+      return {id,date,title,scripture,body,species,variant,outfit,...creationTime(entry),...noteLink(entry),
+        ...(entry.noAnimal===true?{noAnimal:true}:{})};
     });
     const gratitude=value.gratitude===undefined?[]:value.gratitude;
     if(!Array.isArray(gratitude))throw Error('備份內的感恩紀錄格式不正確。');
@@ -1822,6 +1834,15 @@ const GraceIsland = (() => {
       throw Error('備份內的圖鑑或造型進度不完整。');
     }
     const days=[...new Set(progress.days)].sort();
+    const births=progress.penguinBirths??[];
+    if(!Array.isArray(births)||births.some(item=>!item||!validDate(item.day)||typeof item.noteId!=='string'||
+      !item.noteId||item.noteId.length>100))throw Error('備份內有無效的企鵝生成紀錄。');
+    const penguinBirths=new Map(births.map(({day,noteId})=>[noteId,{noteId,day}]));
+    for(const note of entries){
+      if(note.species==='penguin'&&!note.noAnimal&&!penguinBirths.has(note.id)){
+        penguinBirths.set(note.id,{noteId:note.id,day:note.bornAt?localDate(note.bornAt):note.date});
+      }
+    }
     const storedGratitude=progress.gratitudeDays??[];
     const variantOutfits=progress.variantOutfits??[];
     if(!Array.isArray(storedGratitude)||storedGratitude.some(day=>!validDate(day))||!Array.isArray(variantOutfits)
@@ -1849,7 +1870,8 @@ const GraceIsland = (() => {
     const legacyEarned=days.filter((day,index)=>index>0&&Date.parse(day)-Date.parse(days[index-1])===86400000).length;
     const legacyOutfitCredits=progress.legacyOutfitCredits??Math.max(0,legacyEarned-outfits.filter(grant=>!grant.legacy).length-new Set(unlocked).size);
     if(!Number.isSafeInteger(legacyOutfitCredits)||legacyOutfitCredits<0)throw Error('備份內有無效的造型機會。');
-    return {days,gratitudeDays,outfits,unlockedOutfits:[...new Set(unlocked)],variantOutfits:grants,legacyOutfitCredits};
+    return {days,gratitudeDays,outfits,unlockedOutfits:[...new Set(unlocked)],variantOutfits:grants,legacyOutfitCredits,
+      penguinBirths:[...penguinBirths.values()]};
   }
   function unlockedCards(total, allowPreview=true) {
     const count=GRACE_PREVIEW_UNLOCK_ALL&&allowPreview ? unlockOrder.length : 1+Math.floor(total/3);
@@ -1890,13 +1912,13 @@ const GraceIsland = (() => {
   }
   let restoringAccount=CloudConnection.configured()&&location.protocol!=='file';
   function nameOf(entry) {
+    if(entry.noAnimal)return '靈修紀錄（本篇未生成生物）';
     const name=variants[entry.variant] || byId.get(entry.species).name;
     return entry.outfit ? name+'（'+PENGUIN_OUTFITS[entry.outfit]+'）' : name;
   }
   function titleOf(entry) {return entry.title || '靈修心得'}
   function today() {
-    const date = new Date();
-    return [date.getFullYear(),date.getMonth()+1,date.getDate()].map((n,i) => String(n).padStart(i ? 2 : 4,'0')).join('-');
+    return localDate(Date.now());
   }
   function syncStage(){
     if(!stage)return;
@@ -1913,7 +1935,8 @@ const GraceIsland = (() => {
     const current=terrainMilestones.filter(area=>terrainProgress>=area.at).at(-1);
     const next=terrainMilestones.find(area=>area.at>terrainProgress);
     $('region-name').textContent=current?.name || '初雪灣';
-    $('island-count').textContent=entries.length ? entries.length+' 位島上居民' : '島上還沒有居民';
+    const residents=entries.filter(entry=>!entry.noAnimal);
+    $('island-count').textContent=residents.length ? residents.length+' 位島上居民' : '島上還沒有居民';
     $('progress').max=next?.at || terrainMilestones.at(-1).at;
     const currentCount=devotionProgress();
     $('progress').value=Math.min(currentCount,$('progress').max);
@@ -1924,7 +1947,7 @@ const GraceIsland = (() => {
     const roster=$('penguin-roster');
     roster.replaceChildren();
     for(const [variant,label] of Object.entries(variants)){
-      const residents=entries.filter(entry=>entry.species==='penguin'&&entry.variant===variant);
+      const residents=entries.filter(entry=>!entry.noAnimal&&entry.species==='penguin'&&entry.variant===variant);
       const item=button('', '',()=>residentsFor({name:label,color:variantColors[variant]},residents));
       const dot=el('span',undefined,'swatch');dot.style.setProperty('--swatch',variantColors[variant]);dot.setAttribute('aria-hidden','true');
       item.append(dot,el('span',label),el('strong',String(residents.length)));
@@ -1967,6 +1990,8 @@ const GraceIsland = (() => {
     return node;
   }
   function show(title, node, page, noteId) {
+    churchPreview?.dispose();
+    churchPreview=undefined;
     route = page;
     routeNoteId = noteId;
     $('panel-title').textContent = title;
@@ -2253,6 +2278,8 @@ const GraceIsland = (() => {
     const id=entry?.id||newId();
     const error = form.querySelector('.error');
     const animalChoice=el('select');
+    const usedToday=()=>groupIsland?groupIsland.penguinBirths.filter(item=>item.day===today()).length:
+      state.progress.penguinBirths.filter(item=>item.day===today()).length;
     if(!entry){
       const field=el('label','這篇靈修帶來的新朋友','field');
       const island=islandState();
@@ -2263,6 +2290,7 @@ const GraceIsland = (() => {
       }
       field.append(animalChoice);
       form.querySelector('.actions').before(field);
+      field.after(el('p','今日企鵝名額 '+Math.max(0,5-usedToday())+' / 5。用完後仍可保存靈修，刪除不補回名額。','sub'));
     }
     const outfitField=el('label','企鵝造型','field'),outfitChoice=el('select');
     if(!entry){
@@ -2309,16 +2337,20 @@ const GraceIsland = (() => {
           const outfit=animal.species==='penguin'?outfitChoice.value:'';
           const personalProgress=groupIsland?state.progress:current.progress;
           if(outfit&&!unlockedOutfits(personalProgress,previewUnlocked(),animal.variant).includes(outfit))throw Error('這個品種尚未解鎖這款造型。');
-          saved = {id,...data,species:animal.species,variant:animal.variant,outfit,bornAt:Date.now()};
+          const used=groupIsland?usedToday():current.progress.penguinBirths.filter(item=>item.day===today()).length;
+          const noAnimal=animal.species==='penguin'&&used>=5;
+          saved = {id,...data,species:animal.species,variant:animal.variant,outfit,bornAt:Date.now(),...(noAnimal?{noAnimal:true}:{})};
           const days=[...new Set([...current.progress.days,today()])];
           return {...current,total,entries:[...current.entries,saved],progress:{...current.progress,days}};
         });
       } catch (problem) {return showError(error,problem)}
       panel.close();
-      if (!entry){stage?.welcome?.(saved.id);stage?.celebrate?.('journal',saved.id);}
+      saved=islandState().entries.find(note=>note.id===saved.id)||saved;
+      if (!entry&&!saved.noAnimal){stage?.welcome?.(saved.id);stage?.celebrate?.('journal',saved.id);}
       const cards=unlockedCards(islandState().total,!groupIsland);
       const unlocked=!entry&&cards.length>previousUnlockCount?cards.at(-1):null;
-      notify(entry ? '靈修已更新。' : nameOf(saved)+'來到島上了！'+(unlocked?' 已解鎖'+unlocked.name+'。':'')+outfitReminder('journal',previousCredit));
+      notify(entry ? '靈修已更新。' : (saved.noAnimal?'靈修已儲存。今天已生成五隻企鵝，本篇不生成生物。':nameOf(saved)+'來到島上了！')+
+        (unlocked?' 已解鎖'+unlocked.name+'。':'')+outfitReminder('journal',previousCredit));
     };
     show(entry ? '編輯靈修' : '寫下今天的靈修',form,entry ? 'edit' : 'new');
     form.elements.body.focus();
@@ -2349,7 +2381,7 @@ const GraceIsland = (() => {
     if (entry.scripture) wrap.append(el('p',entry.scripture,'entry-scripture'));
     wrap.append(el('p',entry.body,'entry-body'));
     const actions = el('div',undefined,'actions');
-    if (stage) actions.append(button('跟拍','primary',()=>{stage.focus(id,true);panel.close()}));
+    if (stage&&!entry.noAnimal) actions.append(button('跟拍','primary',()=>{stage.focus(id,true);panel.close()}));
     if(canEditGroupEntry(entry))actions.append(button('編輯','soft',() => formFor(entry)),button('刪除','danger',() => remove(entry)));
     actions.append(button('所有日記','soft',journal));
     wrap.append(actions);
@@ -2367,9 +2399,9 @@ const GraceIsland = (() => {
       })}
       catch (problem) {return showError(error,problem)}
       journal();
-      notify('已刪除靈修與對應的動物，個人島進度扣除 1 篇。');
+      notify('已刪除靈修，個人島進度扣除 1 篇。當日企鵝名額維持原計算。');
     }),button('返回','soft',() => detail(entry.id)));
-    wrap.append(el('p','「' + titleOf(entry) + '」及對應的' + nameOf(entry) + '將一併移除。個人島進度會少 1 篇，已解鎖的項目會保留。'+
+    wrap.append(el('p','「' + titleOf(entry) + '」將移除。個人島進度會少 1 篇，已解鎖的項目會保留，刪除不補回當日企鵝名額。'+
       (entry.groupId?'這項變更會套用到個人島與小組島。':'')),error,actions);
     show('刪除這篇靈修？',wrap,'remove');
   }
@@ -2416,7 +2448,7 @@ const GraceIsland = (() => {
     const animals=guideSection(list,'靈修動物','每累積 3 篇靈修開放一種動物，開放後可在新增靈修時選擇。');
     unlockOrder.forEach((id,index)=>{
       const card=cardById.get(id);
-      const residents=islandState().entries.filter(entry=>entry.species===card.species&&entry.variant===card.variant);
+      const residents=islandState().entries.filter(entry=>!entry.noAnimal&&entry.species===card.species&&entry.variant===card.variant);
       animals.append(progressItem(card.name,card.color,currentCount,index*3,'篇靈修',()=>formFor(),
         card.region+' · 島上 '+residents.length+' 隻',()=>residentsFor(card,residents),islandState().total));
     });
@@ -2696,6 +2728,78 @@ const GraceIsland = (() => {
   else startMusic(false);
 
   let accountError='',shownSyncChoice=null;
+  async function churchEntry(){
+    const wrap=el('div'),message=el('p','載入教會角色…','sub'),error=el('p',undefined,'error');
+    error.hidden=true;error.setAttribute('role','alert');
+    show('進入教會',wrap,'church');
+    wrap.append(message,error);
+    if(!privateJournal.active){
+      message.textContent='登入 Google 帳號，選擇並綁定你的教會角色。';
+      wrap.append(button('帳號與同步','primary',cloudAccount));
+      return;
+    }
+    const owner=privateJournal.status.user.id;
+    let db,avatar;
+    const current=()=>panel.open&&wrap.isConnected&&privateJournal.status.user?.id===owner;
+    try{
+      db=await CloudConnection.get();
+      const result=await db.from('grace_church_avatars').select('variant,outfit').eq('owner_id',owner).maybeSingle();
+      if(result.error)throw result.error;
+      avatar=result.data;
+    }catch{
+      if(current()){
+        message.textContent='暫時無法載入教會角色。若剛更新網站，請先完成教會角色資料庫設定。';
+        wrap.append(button('重試','soft',churchEntry));
+      }
+      return;
+    }
+    if(!current())return;
+    const preview=el('canvas',undefined,'church-view');
+    preview.setAttribute('aria-label','教會內部與你的企鵝角色，可拖曳旋轉和縮放');
+    message.textContent=avatar?'這是你綁定的教會角色。拖曳旋轉，滾輪或雙指縮放。':
+      '自由選擇你的企鵝品種和造型。確認後，這個角色會綁定目前的 Google 帳號。';
+    wrap.prepend(preview);
+    try{churchPreview=stage?.church(preview,avatar||{variant:'adelie',outfit:''})}
+    catch{preview.hidden=true}
+    if(!churchPreview){preview.hidden=true;wrap.append(el('p','3D 預覽暫時無法顯示。','sub'))}
+    if(avatar){
+      wrap.append(el('p',variants[avatar.variant]+' · '+PENGUIN_OUTFITS[avatar.outfit],'sub'));
+      return;
+    }
+    const form=el('form'),variant=el('select'),outfit=el('select'),actions=el('div',undefined,'actions');
+    const variantLabel=el('label','企鵝品種','field'),outfitLabel=el('label','角色造型','field');
+    for(const [id,label] of Object.entries(variants)){
+      const option=el('option',label);option.value=id;variant.append(option);
+    }
+    for(const [id,label] of Object.entries(PENGUIN_OUTFITS)){
+      const option=el('option',label);option.value=id;outfit.append(option);
+    }
+    const update=()=>churchPreview?.setAvatar({variant:variant.value,outfit:outfit.value});
+    variant.onchange=outfit.onchange=update;
+    variantLabel.append(variant);outfitLabel.append(outfit);
+    const confirm=el('input');confirm.type='checkbox';confirm.required=true;
+    confirm.style.width='20px';
+    const confirmLabel=el('label','我確認綁定這個品種與造型','field');confirmLabel.prepend(confirm);
+    const save=el('button','綁定角色並進入教會','primary');save.type='submit';
+    actions.append(save);
+    form.append(variantLabel,outfitLabel,confirmLabel,actions);
+    wrap.append(form);
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      save.disabled=true;variant.disabled=true;outfit.disabled=true;error.hidden=true;
+      try{
+        if(privateJournal.status.user?.id!==owner)throw Error('帳號已切換，請重新進入教會。');
+        const result=await db.from('grace_church_avatars').insert({owner_id:owner,variant:variant.value,outfit:outfit.value});
+        if(result.error&&result.error.code!=='23505')throw result.error;
+        if(current()){
+          if(result.error?.code==='23505')notify('這個帳號已在另一台裝置綁定角色，將載入已綁定的角色。');
+          void churchEntry();
+        }
+      }catch{
+        if(current())showError(error,Error('綁定尚未完成，請確認連線後重試。'));
+      }finally{save.disabled=false;variant.disabled=false;outfit.disabled=false}
+    };
+  }
   function cloudAccount(){
     const wrap=el('div'),info=el('p',undefined,'sub'),actions=el('div',undefined,'actions');
     const error=el('p',accountError,'error');
@@ -2791,7 +2895,7 @@ const GraceIsland = (() => {
       authors.set(entry.id,author);
       raw[journalLists[kind]].push({...entry,groupId:islandId,groupRevision:revision});
     }
-    return {snapshot:decode(raw),authors};
+    return {snapshot:decode(raw),authors,penguinBirths:data.penguinBirths||[]};
   }
   function readGroup(island){
     return groupRequest(db=>db.rpc('grace_read_group_journals',{target_island:island.id}))
@@ -3009,7 +3113,9 @@ const GraceIsland = (() => {
   $('guide').onclick = guide;
   $('backup').onclick = backup;
   $('close-panel').onclick = () => panel.close();
-  panel.addEventListener('close',() => {if(!panel.open)stage?.closePreview()});
+  panel.addEventListener('close',() => {
+    if(!panel.open){churchPreview?.dispose();churchPreview=undefined;stage?.closePreview()}
+  });
   panel.addEventListener('click',event => {if (event.target === panel) panel.close()});
   document.addEventListener('visibilitychange',refreshActiveGroup);
   window.addEventListener('online',refreshActiveGroup);
@@ -3066,6 +3172,7 @@ const GraceIsland = (() => {
     neighbor,
     connect(api) {stage = api;refresh()},
     open:detail,
+    openChurch:churchEntry,
     openPrayer(){
       const actions=el('div',undefined,'actions');
       actions.append(button('跟拍','primary',()=>{
@@ -3760,6 +3867,7 @@ GC.register('hammerhead',{
 })();
 // END GRACE CREATURE MODELS
 const canvas=document.getElementById('stage');
+const ANIMAL_SCALE=.85,SEAL_SCALE=.7;
 const renderer=new THREE.WebGLRenderer({canvas,antialias:true});
 renderer.setPixelRatio(Math.min(devicePixelRatio,innerWidth<600?1.5:1.75));
 renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
@@ -4029,8 +4137,10 @@ const territoryScenery=TERRITORIES.map(area=>{
 });
 
 /* ---------- church, pier, flag ---------- */
+let churchBuilding;
 (function(){
   const x=-7.5,z=6,church=new THREE.Group();
+  churchBuilding=church;
   const walls=M('#e5c9a5'),trim=M('#fff3da'),roof=M('#577d87'),snow=M('#f4f8fa');
   const wood=M('#895940'),gold=M('#c99751'),glass=M('#538e9c',{emissive:'#285d69',emissiveIntensity:.28});
   function add(geometry,material,x,y,z){
@@ -4225,7 +4335,7 @@ function syncGratitudeFish(entries){
     hash>>>=0;
     gratitudeFish.set(entry.id,{
       id:entry.id,bornAt:entry.bornAt,school:hash%schoolCount,phase:(hash%4096)*Math.PI/2048,
-      spread:.35+(hash%29)*.061,size:.77+(hash%5)*.105
+      spread:.35+(hash%29)*.061,size:(.77+(hash%5)*.105)*ANIMAL_SCALE
     });
   }
   if(!gratitudeFish.has(trackedFish)&&!GratitudeRays.has(trackedFish)&&!AngerSharks.has(trackedFish))trackedFish=null;
@@ -4294,7 +4404,7 @@ function emoTex(txt,col){const key=txt+col;if(EMO_TEX[key])return EMO_TEX[key];
   const c=document.createElement('canvas');c.width=c.height=128;const x=c.getContext('2d');
   x.fillStyle='rgba(30,70,80,.16)';x.beginPath();x.arc(64,67,50,0,7);x.fill();
   x.fillStyle='#ffffff';x.beginPath();x.arc(64,62,50,0,7);x.fill();x.beginPath();x.moveTo(52,104);x.lineTo(60,122);x.lineTo(74,103);x.fill();
-  x.fillStyle=col;x.font=`700 ${txt.length>2?32:txt.length>1?42:58}px "Fredoka","Noto Sans TC","PingFang TC",sans-serif`;x.textAlign='center';x.textBaseline='middle';x.fillText(txt,64,64);
+  x.fillStyle=col;x.font=`700 ${txt.length>2?Math.min(32,96/txt.length):txt.length>1?42:58}px "Fredoka","Noto Sans TC","PingFang TC",sans-serif`;x.textAlign='center';x.textBaseline='middle';x.fillText(txt,64,64);
   const t=new THREE.CanvasTexture(c);t.encoding=THREE.sRGBEncoding;return EMO_TEX[key]=t}
 function emote(holder,txt,col,dur=1.6,h=2.8,sc=.75){let s=holder.userData.emo;
   if(!s){s=new THREE.Sprite(new THREE.SpriteMaterial({transparent:true,depthWrite:false}));holder.add(s);holder.userData.emo=s;emotes.push(s)}
@@ -4745,8 +4855,8 @@ GC.register('skate',{name:'魟魚寶寶',make:makeRayBaby});
 const GratitudeRays=(()=>{
   const LIMIT=6;
   const KINDS={
-    manta:{make:()=>GC.creatures.manta.make(.57),beat:2.4,dir:1,omega:.05,bank:-.16},
-    skate:{make:()=>GC.creatures.skate.make(.5),beat:3.8,dir:-1,omega:.045,bank:.05},
+    manta:{make:()=>GC.creatures.manta.make(.57*ANIMAL_SCALE),beat:2.4,dir:1,omega:.05,bank:-.16},
+    skate:{make:()=>GC.creatures.skate.make(.5*ANIMAL_SCALE),beat:3.8,dir:-1,omega:.045,bank:.05},
   };
   const notes=new Map(),pools={manta:[],skate:[]},shown={manta:[],skate:[]};
   let pickTime=-Infinity;
@@ -4794,7 +4904,7 @@ const AngerSharks=(()=>{
   const LIMIT=6;
   function makeShark(id,scale){
     const m=GC.creatures[id].make();
-    m.g.scale.setScalar(scale);
+    m.g.scale.setScalar(scale*ANIMAL_SCALE);
     return m;
   }
   const SPEC={
@@ -4995,7 +5105,7 @@ function buildPenguin(type){
     inner.add(f);feet.push(f)}
   inner.traverse(o=>{if(o.isMesh)o.castShadow=true});
   const blob=new THREE.Mesh(BLOB_GEO,BLOB_MAT);blob.rotation.x=-Math.PI/2;blob.position.y=.02;blob.scale.setScalar(S.chick?1.6:1.4);g.add(blob);
-  g.scale.setScalar(S.size);
+  g.scale.setScalar(S.size*ANIMAL_SCALE);
   return {g,inner,flips,feet,eyes,blob,type,pose:0,poseT:rnd(2,6),poseKind:0,fl:[.12,.12],flapT:0,waveT:0,blinkT:rnd(1,4)};
 }
 /* 麥哲倫企鵝 Magellanic penguin — a fifth penguin species: real markings, drawn in the island's soft style.
@@ -5546,7 +5656,7 @@ function dressPenguin(penguin,outfit,extra=EXTRA_OUTFITS[outfit]){
 function freeAt(x,z,r){return obstacles.every(o=>Math.hypot(x-o.x,z-o.z)>o.r+r)}
 function addPenguin(type,start){
   const p=buildPenguin(type);
-  p.ph=rnd(0,10);p.vy=0;p.jy=0;p.rad=(type==='chick'?.78:.66)*SPECIES[type].size;p.stuck=0;
+  p.ph=rnd(0,10);p.vy=0;p.jy=0;p.rad=(type==='chick'?.78:.66)*SPECIES[type].size*ANIMAL_SCALE;p.stuck=0;
   p.mode='idle';p.timer=start?3.2:rnd(0,2);
   p.g.position.copy(start||new THREE.Vector3(rnd(-7,7),0,rnd(-5,8)));p.target=p.g.position.clone();
   p.g.position.y=H(p.g.position.x,p.g.position.z);
@@ -5566,6 +5676,7 @@ function startAct(p,kind,o={}){p.mode='act';p.act=Object.assign({kind,t:0,dur:2}
   else if(kind==='shake'){A.dur=1.1;if(p.jy===0){p.jy=.01;p.vy=2.5}}
 }
 function endAct(p){const A=p.act;p.act=null;p.mode='idle';p.timer=rnd(.8,2.5);
+  if(p.storyGift)p.storyGift.visible=false;
   if(A.kind==='quarrel'){if(A.loser){startAct(p,'fall');return}
     if(A.win){p.flapT=1.4;emote(p.g,'耶!','#e07a3f',1.3)}beginPenguinWalk(p)}}
 function beginPenguinWalk(p){
@@ -5573,7 +5684,58 @@ function beginPenguinWalk(p){
   if(p.target){p.mode='walk';resetLandRoute(p,p.target)}
   else{p.mode='idle';p.timer=rnd(.9,2.3)}
 }
+const PENGUIN_STORIES=[
+  {id:'share',lines:[['肚子餓？','有一點'],['分你一半','謝謝你'],['一起吃吧','真好吃']],poses:['greet','offer','joy']},
+  {id:'comfort',lines:[['怎麼了？','有點難過'],['我陪你','謝謝你'],['一起禱告','阿們']],poses:['greet','offer','pray']},
+  {id:'reconcile',lines:[['剛剛對不起','我也抱歉'],['和好吧','好呀'],['還是朋友','一起玩！']],poses:['bow','offer','joy']},
+  {id:'welcome',lines:[['你好呀','你好！'],['這裡很溫暖','很高興來'],['一起加油','好朋友']],poses:['greet','bow','joy']}
+];
+const storyFishGeometry=new THREE.SphereGeometry(.17,10,6),storyFishMaterial=M('#69a9ae');
+function startPenguinStory(p){
+  if((p.nextStory||0)>worldTime||p.prayerEnds)return false;
+  const partner=landList().find(q=>q!==p&&q.mode==='idle'&&!q.prayerEnds&&(q.nextStory||0)<=worldTime
+    &&homeIslet(q)===homeIslet(p)&&q.g.position.distanceTo(p.g.position)<3.4
+    &&q.g.position.distanceTo(p.g.position)>p.collisionRadius+q.collisionRadius+.08);
+  if(!partner)return false;
+  const previous=p.lastStory||'';
+  const choices=PENGUIN_STORIES.filter(story=>story.id!==previous);
+  const story=choices[Math.floor(Math.random()*choices.length)];
+  for(const [model,friend,side] of [[p,partner,0],[partner,p,1]]){
+    model.mode='act';
+    model.act={kind:'story',story,partner:friend,side,t:0,dur:10.5,step:-1};
+    model.nextStory=worldTime+rnd(28,48);model.lastStory=story.id;
+  }
+  return true;
+}
+function runPenguinStory(p,P,t,dt,face){
+  const A=p.act,q=A.partner;
+  if(!q?.g.visible||isTraveling(q)||q.act?.story!==A.story||homeIslet(q)!==homeIslet(p)){
+    A.dur=0;
+    return;
+  }
+  face(q,3);
+  const step=Math.min(2,Math.floor(A.t/3.5)),pose=A.story.poses[step],local=A.t-step*3.5;
+  if(A.story.id==='share'){
+    if(!p.storyGift){
+      p.storyGift=new THREE.Mesh(storyFishGeometry,storyFishMaterial);
+      p.storyGift.scale.set(1.5,.55,.6);p.storyGift.position.set(0,1.3,.58);
+      p.inner.add(p.storyGift);
+    }
+    p.storyGift.visible=step===1?A.side===0:step===2&&A.side===1;
+  }
+  if(step!==A.step){
+    A.step=step;
+    emote(p.g,A.story.lines[step][A.side],pose==='pray'?'#698a9c':'#bb8254',2.8,2.8,.9);
+  }
+  const sway=Math.sin(t*3+A.side*Math.PI);
+  if(pose==='greet'){P.fl=[.25,1.35+Math.sin(local*7)*.25];P.rx=.07*sway}
+  if(pose==='bow'){P.rx=.4*Math.sin(Math.min(1,local/1.8)*Math.PI);P.fl=[.3,.3]}
+  if(pose==='offer'){P.fl=[.7,.7];P.ftx=-.6;P.rx=.17+Math.sin(local*2)*.035}
+  if(pose==='pray'){P.fl=[.43,.43];P.ftx=-.9;P.rx=.37;P.eye=0}
+  if(pose==='joy'){P.fl=[.8+Math.sin(local*7)*.35,.8-Math.sin(local*7)*.35];P.hop=Math.abs(Math.sin(local*4))*.07;P.rz=sway*.08}
+}
 function chooseNext(p){
+  if(Math.random()<.3&&startPenguinStory(p))return;
   if(EXTRA_OUTFITS[p.outfit]?.behavior?.choose(p,{now:worldTime,landList,startAct}))return;
   const r=Math.random();
   if(r<.52){beginPenguinWalk(p);return}
@@ -5591,6 +5753,7 @@ function runAct(p,P,t,dt){const A=p.act,g=p.g,pos=g.position;A.t+=dt;const T=A.t
   const keep=(q,lo,hi,sp=.8)=>{const d=face(q),L=d.length();if(L<1e-3)return;d.normalize();if(L>hi){pos.x+=d.x*dt*sp;pos.z+=d.z*dt*sp}else if(L<lo){pos.x-=d.x*dt*sp;pos.z-=d.z*dt*sp}};
   const lie=th=>{P.rx=th;const s=Math.sin(Math.min(th,1.5));P.lift=s*.5;P.lz=-s*.95};
   switch(A.kind){
+    case 'story':runPenguinStory(p,P,t,dt,face);break;
     case 'dance':{const s=Math.sin(t*6.3);P.rz=s*.2;P.hop=Math.abs(s)*.09;P.fl=[1.25+s*.85,1.25-s*.85];P.ftx=-.25;P.rx=-.05;
       if(Math.sin(t*1.3)>.8)g.rotation.y+=dt*8;
       if(T-A.em>2){A.em=T;emote(g,(Math.round(T/2)%2)?'♫':'♪','#e07a3f',1.5)}break}
@@ -5635,7 +5798,8 @@ const residents=new Map();
 let lastResidentState;
 const visiblePersonalResidents=new Map();
 function displayedResidents(state){
-  if(!state.personalIsland)return state.entries;
+  const entries=state.entries.filter(entry=>!entry.noAnimal);
+  if(!state.personalIsland)return entries;
   const selected=new Map();
   for(const [species,id] of visiblePersonalResidents){
     if(state.entries.some(entry=>entry.species===species&&entry.id===id))selected.set(species,new Set([id]));
@@ -5646,7 +5810,7 @@ function displayedResidents(state){
     const ids=selected.get(species);
     if(ids.size<3)ids.add(id);
   }
-  return state.entries.filter(entry=>!landRadius[entry.species]||selected.get(entry.species).has(entry.id));
+  return entries.filter(entry=>!landRadius[entry.species]||selected.get(entry.species).has(entry.id));
 }
 const crownsByParent=new WeakMap();
 const crownMaterial=M('#efbd51',{side:THREE.DoubleSide,roughness:.36});
@@ -5701,7 +5865,7 @@ function residentCrown({entry,model}){
 }
 
 // Conservative horizontal footprints allow room for flippers, tails and costumes.
-const landRadius={seal:1.22,bear:2.05};
+const landRadius={seal:1.22*SEAL_SCALE,bear:2.05*ANIMAL_SCALE};
 function landClear(model,x,z){
   for(const {model:other} of residents.values()){
     if(other===model||!other.g.visible||!other.collisionRadius||penguinSwims.get(other)?.submerged)continue;
@@ -5940,6 +6104,7 @@ function freeVisitSlot(islet){
 }
 function resetResidentRoaming(model){
   model.detourTime=0;model.patrolTarget=null;
+  if(model.storyGift)model.storyGift.visible=false;
   if(model.feet){
     if(model.act?.partner?.act?.partner===model)model.act.partner.act.partner=null;
     model.act=null;model.mode='idle';model.timer=rnd(.4,2);model.stuck=0;
@@ -6269,7 +6434,7 @@ function buoy(x,z,color){
 }
 const dolphinBuoys=[buoy(15.5,16,'#568f9d'),buoy(21,11,'#568f9d')];
 const whaleBuoys=[buoy(-23,19,'#bd704e'),buoy(-27,14,'#bd704e')];
-const sharedGeometry=new Set([FOOT,BLOB_GEO,crownGeometry]),sharedMaterial=new Set([A_EYE,BLOB_MAT,crownMaterial]);
+const sharedGeometry=new Set([FOOT,BLOB_GEO,crownGeometry,storyFishGeometry]),sharedMaterial=new Set([A_EYE,BLOB_MAT,crownMaterial,storyFishMaterial]);
 const seaKinds=new Set(['dolphin','whale','orca','beluga','narwhal']);
 let tracking=null,fly=null,worldTime=0;
 const ray=new THREE.Raycaster(),pointer=new THREE.Vector2(),worldPoint=new THREE.Vector3();
@@ -6360,11 +6525,12 @@ function birth(entry,index,queueArrival){
       resident.animate=SeaKit.brain(entry.species,resident.model,index,phase);
       break;
   }
+  if(entry.species!=='penguin')resident.model.g.scale.multiplyScalar(entry.species==='seal'?SEAL_SCALE:ANIMAL_SCALE);
   resident.model.g.userData.journalId=id;
   resident.animate?.(worldTime,0);
   if(entry.species==='penguin'||landRadius[entry.species]){
     const model=resident.model;
-    model.collisionRadius=landRadius[entry.species]||(entry.outfit?.94:.73);
+    model.collisionRadius=landRadius[entry.species]||(entry.outfit?.94:.73)*ANIMAL_SCALE;
     model.avoidSide=index%2===0?1:-1;
     model.spawnPoint=model.g.position.clone();
     model.g.visible=false;
@@ -6691,7 +6857,7 @@ window.addEventListener('pointerup',event=>{
   const bounds=canvas.getBoundingClientRect();
   pointer.set((event.clientX-bounds.left)/bounds.width*2-1,-(event.clientY-bounds.top)/bounds.height*2+1);
   ray.setFromCamera(pointer,camera);
-  const objects=[...residents.values()].filter(item=>item.model.g.visible).map(item=>item.model.g).concat(neighboringIslands.children);
+  const objects=[...residents.values()].filter(item=>item.model.g.visible).map(item=>item.model.g).concat(neighboringIslands.children,churchBuilding);
   if(pierPrayerVisitor?.g.visible)objects.push(pierPrayerVisitor.g);
   if(fishMesh.visible)objects.push(fishMesh,fishTails);
   objects.push(...GratitudeRays.pickables(),...AngerSharks.pickables());
@@ -6704,8 +6870,9 @@ window.addEventListener('pointerup',event=>{
     return;
   }
   let object=hit.object;
-  while(object&&object!==pierPrayerVisitor?.g&&!object.userData.journalId&&!object.userData.neighborId&&!object.userData.waterNoteId)object=object.parent;
+  while(object&&object!==churchBuilding&&object!==pierPrayerVisitor?.g&&!object.userData.journalId&&!object.userData.neighborId&&!object.userData.waterNoteId)object=object.parent;
   if(!object)return;
+  if(object===churchBuilding){GraceIsland.openChurch();return}
   if(object===pierPrayerVisitor?.g){GraceIsland.openPrayer();return}
   if(object.userData.waterNoteId){
     focusGratitude(object.userData.waterNoteId,false,true);
@@ -7008,7 +7175,89 @@ function tick(){
   if(c.y!==renderedCameraHeight)camera.lookAt(controls.target);
   requestAnimationFrame(tick);
 }
-GraceIsland.connect({sync:syncResidents,focus:focusResident,focusGratitude,followPrayer:focusPrayer,closePreview,celebrate,reset:resetView,welcome:welcomeResident});
+function createChurchView(canvas,avatar){
+  const viewRenderer=new THREE.WebGLRenderer({canvas,antialias:true});
+  viewRenderer.setPixelRatio(Math.min(devicePixelRatio,1.5));
+  viewRenderer.outputEncoding=THREE.sRGBEncoding;
+  const room=new THREE.Scene();
+  room.background=new THREE.Color('#eee4d4');
+  const viewCamera=new THREE.PerspectiveCamera(42,1,.1,50);
+  viewCamera.position.set(6,5,9);
+  const orbit=new THREE.OrbitControls(viewCamera,canvas);
+  orbit.target.set(0,1,-.5);orbit.enablePan=false;orbit.minDistance=4;orbit.maxDistance=17;
+  orbit.maxPolarAngle=Math.PI*.47;
+  room.add(new THREE.HemisphereLight('#fff6dc','#8e9ca0',1.2));
+  const light=new THREE.DirectionalLight('#ffe0af',1);
+  light.position.set(-3,7,4);room.add(light);
+  const geometry=new Set(),materials=new Set();
+  function box(w,h,d,color,x,y,z){
+    const shape=new THREE.BoxGeometry(w,h,d),material=M(color);
+    geometry.add(shape);materials.add(material);
+    const item=new THREE.Mesh(shape,material);item.position.set(x,y,z);room.add(item);return item;
+  }
+  box(9,.18,10,'#c6a67c',0,-.1,0);
+  box(9,4,.18,'#f7e8cc',0,1.95,-5);
+  box(.18,4,10,'#e6d4b8',-4.5,1.95,0);
+  box(8,.22,2,'#b58d64',0,.1,-3.8);
+  box(.13,1.8,.14,'#b58345',0,2.3,-4.8);
+  box(1,.13,.14,'#b58345',0,2.65,-4.8);
+  box(.9,.95,.6,'#997451',0,.7,-3.4);
+  box(1.1,.13,.8,'#c59a69',0,1.22,-3.4);
+  const book=box(.58,.055,.44,'#fff8e5',0,1.31,-3.32);book.rotation.x=.12;
+  for(const x of [-2.5,2.5])for(const z of [-1.5,.6,2.7]){
+    box(2.45,.13,.68,'#a98058',x,.55,z);
+    box(2.45,.65,.12,'#b48c64',x,.85,z+.29);
+    for(const side of [-.9,.9])box(.13,.55,.58,'#917252',x+side,.25,z);
+  }
+  for(const z of [-3,-.2,2.7]){
+    box(.05,1.5,.92,'#9ecfd5',-4.38,2.35,z);
+    box(.08,.07,1,'#a98b63',-4.33,2.35,z);
+    box(.08,1.6,.06,'#a98b63',-4.33,2.35,z);
+  }
+  let model,frame,closed=false;
+  function releaseModel(){
+    if(!model)return;
+    room.remove(model.g);
+    const shapes=new Set(),mats=new Set();
+    model.g.traverse(item=>{
+      if(item.geometry&&!sharedGeometry.has(item.geometry))shapes.add(item.geometry);
+      if(item.material&&!sharedMaterial.has(item.material))mats.add(item.material);
+    });
+    shapes.forEach(shape=>shape.dispose());mats.forEach(material=>material.dispose());
+  }
+  function setAvatar(choice){
+    releaseModel();
+    model=buildPenguin(choice.variant);
+    dressPenguin(model,choice.outfit);
+    model.g.position.set(0,.01,1.2);model.g.rotation.y=.3;
+    room.add(model.g);
+  }
+  function resize(){
+    const w=canvas.clientWidth,h=canvas.clientHeight;
+    if(!w||!h)return;
+    viewRenderer.setSize(w,h,false);viewCamera.aspect=w/h;viewCamera.updateProjectionMatrix();
+  }
+  setAvatar(avatar);
+  const observer=new ResizeObserver(resize);observer.observe(canvas);resize();orbit.update();
+  function render(now){
+    if(closed)return;
+    if(!document.hidden){
+      model.inner.scale.y=1+Math.sin(now*.0018)*.012;
+      orbit.update();viewRenderer.render(room,viewCamera);
+    }
+    frame=requestAnimationFrame(render);
+  }
+  frame=requestAnimationFrame(render);
+  return {
+    setAvatar,
+    dispose(){
+      closed=true;cancelAnimationFrame(frame);observer.disconnect();orbit.dispose();releaseModel();
+      geometry.forEach(shape=>shape.dispose());materials.forEach(material=>material.dispose());
+      viewRenderer.dispose();viewRenderer.forceContextLoss();
+    }
+  };
+}
+GraceIsland.connect({sync:syncResidents,focus:focusResident,focusGratitude,followPrayer:focusPrayer,closePreview,celebrate,reset:resetView,welcome:welcomeResident,church:createChurchView});
 tick();
 } catch (error) {
   console.error(error);
